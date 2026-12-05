@@ -1,17 +1,12 @@
-/* Appended to the pinned apu.c by snesrecomp_platform_overlay_apu_program. */
+#include "apu_program_internal.h"
 
-#include "snesrecomp_platform/apu_program.h"
-
-static const SnesRecompApuProgram *s_apu_program;
-static bool s_apu_program_poked;
-static uint32_t s_apu_program_capabilities;
-#include "apu_cpu_span.inc"
+SnesRecompApuProgramControl sr_apu_program_control;
 
 void snesrecomp_apu_set_program(const SnesRecompApuProgram *program) {
-  apu_program_span_before_access(NULL);
-  s_apu_program = program;
-  s_apu_program_capabilities = 0;
-  s_apu_program_poked = false;
+  sr_apu_program_span_before_access(NULL);
+  sr_apu_program_control.program = program;
+  sr_apu_program_control.capabilities = 0;
+  sr_apu_program_control.poked = false;
 }
 
 bool snesrecomp_apu_set_program_with_capabilities(
@@ -24,26 +19,24 @@ bool snesrecomp_apu_set_program_with_capabilities(
       ((capabilities & SNESRECOMP_APU_CPU_INDEPENDENT) &&
        !(capabilities & SNESRECOMP_APU_IDLE_STABLE_DSP))) return false;
   snesrecomp_apu_set_program(program);
-  s_apu_program_capabilities = capabilities;
+  sr_apu_program_control.capabilities = capabilities;
   return true;
 }
 
 bool snesrecomp_apu_program_supported(void) { return true; }
 
-static void apu_program_poke(void) { s_apu_program_poked = true; }
-
 /* Only loads have peek; saves and hashers do not. */
-static void apu_program_saveload(Apu *apu, SaveLoadInfo *sli) {
-  const SnesRecompApuProgram *program = s_apu_program;
+void sr_apu_program_saveload(Apu *apu, SaveLoadInfo *sli) {
+  const SnesRecompApuProgram *program = sr_apu_program_control.program;
   if (program && program->loaded && sli->peek)
     program->loaded(program->context, apu);
 }
 
-static bool apu_program_take_over(Apu *apu) {
-  const SnesRecompApuProgram *program = s_apu_program;
+bool sr_apu_program_take_over(Apu *apu) {
+  const SnesRecompApuProgram *program = sr_apu_program_control.program;
   if (!program || !program->take_over(program->context, apu))
     return false;
-  s_apu_program_poked = false;
+  sr_apu_program_control.poked = false;
   program->run(program->context, apu);
   return true;
 }
@@ -51,16 +44,16 @@ static bool apu_program_take_over(Apu *apu) {
 /* Advances program-idle cycles; 0 when the next is an observable event.
  * Stops before every port write, counter tick, opcode and program access.
  * Native idle batches still execute every exact S-DSP sample. */
-static uint32_t apu_program_skip(Apu *apu, uint64_t target, uint32_t max_cycles) {
-  const SnesRecompApuProgram *program = s_apu_program;
+uint32_t sr_apu_program_skip_until(Apu *apu, uint64_t target, uint32_t max_cycles) {
+  const SnesRecompApuProgram *program = sr_apu_program_control.program;
   if (apu->portClock >= target)
     return 0;
   const bool native = program && program->active(program->context, apu);
   const bool batch_samples = native &&
-      (s_apu_program_capabilities & SNESRECOMP_APU_IDLE_STABLE_DSP) != 0;
+      (sr_apu_program_control.capabilities & SNESRECOMP_APU_IDLE_STABLE_DSP) != 0;
   uint32_t idle;
   if (native) {
-    if (!program->idle || s_apu_program_poked)
+    if (!program->idle || sr_apu_program_control.poked)
       return 0;
     idle = program->idle(program->context, apu);
   } else {
@@ -153,47 +146,60 @@ static uint32_t apu_program_skip(Apu *apu, uint64_t target, uint32_t max_cycles)
 }
 
 uint32_t snesrecomp_apu_program_skip(Apu *apu, uint32_t cycles) {
-  apu_program_span_before_access(apu);
-  return cycles ? apu_program_skip(apu, apu->portClock + cycles, cycles) : 0;
+  sr_apu_program_span_before_access(apu);
+  return cycles ? sr_apu_program_skip_until(apu, apu->portClock + cycles, cycles) : 0;
 }
 
-/* apu_cycle with the native program instead of the SPC-700. */
-static bool apu_program_cycle(Apu *apu) {
-  const SnesRecompApuProgram *program = s_apu_program;
-  if (!program || !program->active(program->context, apu))
-    return false;
+static void DrainApuPortQueue(Apu *apu) {
+  while (apu->portQHead != apu->portQTail) {
+    const ApuPortWrite *write = &apu->portQueue[apu->portQHead & (APU_PORT_QUEUE_LEN - 1)];
+    if (write->target_cycle > apu->portClock)
+      break;
+    apu_writePortNow(apu, write->port, write->val);
+    ++apu->portQHead;
+  }
+}
 
+void apu_cycle(Apu *apu) {
+  sr_apu_program_span_before_access(apu);
+  const SnesRecompApuProgram *program = sr_apu_program_control.program;
+  const bool native = program && program->active(program->context, apu);
   const uint32_t head = apu->portQHead;
-  apu_drainPortQueue(apu);
-  bool changed = head != apu->portQHead || s_apu_program_poked;
-  s_apu_program_poked = false;
+  DrainApuPortQueue(apu);
 
-  if (program->cycle)
-    program->cycle(program->context, apu);
+  bool changed = false;
+  if (native) {
+    changed = head != apu->portQHead || sr_apu_program_control.poked;
+    sr_apu_program_control.poked = false;
+    if (program->cycle)
+      program->cycle(program->context, apu);
+  } else {
+    if (!apu->cpuCyclesLeft)
+      apu->cpuCyclesLeft = sr_apu_program_step_opcode(apu);
+    --apu->cpuCyclesLeft;
+  }
+
   if ((apu->cycles & 0x1f) == 0)
     dsp_cycle(apu->dsp);
 
   extern uint64_t g_apu_timer0_total_ticks;
-  for (int i = 0; i < 3; i++) {
-    if (apu->timer[i].cycles == 0) {
-      apu->timer[i].cycles = i == 2 ? 16 : 128;
-      if (apu->timer[i].enabled) {
-        apu->timer[i].divider++;
-        if (apu->timer[i].divider == apu->timer[i].target) {
-          apu->timer[i].divider = 0;
-          apu->timer[i].counter++;
-          apu->timer[i].counter &= 0xf;
-          if (i == 0) g_apu_timer0_total_ticks++;
-          changed = true;
-        }
+  for (int i = 0; i < 3; ++i) {
+    Timer *timer = &apu->timer[i];
+    if (!timer->cycles) {
+      timer->cycles = i == 2 ? 16 : 128;
+      if (timer->enabled && ++timer->divider == timer->target) {
+        timer->divider = 0;
+        timer->counter = (timer->counter + 1u) & 0x0fu;
+        if (i == 0)
+          ++g_apu_timer0_total_ticks;
+        changed = true;
       }
     }
-    apu->timer[i].cycles--;
+    --timer->cycles;
   }
 
-  if (changed)
+  if (native && changed)
     program->run(program->context, apu);
-  apu->cycles++;
-  apu->portClock++;
-  return true;
+  ++apu->cycles;
+  ++apu->portClock;
 }

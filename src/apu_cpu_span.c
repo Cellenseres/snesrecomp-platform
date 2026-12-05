@@ -1,4 +1,7 @@
-/* Private part of the native APU overlay; no SDK or guest-game dependency. */
+#include "apu_program_internal.h"
+
+#include "audio_trace.h"
+
 #if defined(SNESRECOMP_PLATFORM_APU_CPU_SPANS)
 static struct {
   Apu *owner;
@@ -20,12 +23,12 @@ static void apu_program_span_finish(bool forced) {
   audio_trace_set_producer(AUDIO_TRACE_PRODUCER_CPU);
   while(apu->portClock<target) {
     const uint32_t left=(uint32_t)(target-apu->portClock);
-    if(left>1u && apu_program_skip(apu,target,left))continue;
+    if(left>1u && sr_apu_program_skip_until(apu,target,left))continue;
     apu_cycle(apu);
   }
   audio_trace_set_producer(producer);
 }
-static void apu_program_span_before_access(const Apu *apu) {
+void sr_apu_program_span_before_access(const Apu *apu) {
   (void)apu;
   if(s_apu_cpu_span.owner)apu_program_span_finish(true);
 }
@@ -37,11 +40,11 @@ bool snesrecomp_apu_cpu_span_begin(Apu *apu,uint32_t max_cycles) {
 #endif
   if(s_apu_cpu_span.owner || !apu || !max_cycles || max_cycles>1024u ||
      apu->portClock>UINT64_MAX-max_cycles || apu->portQHead!=apu->portQTail ||
-     !s_apu_program || s_apu_program_poked ||
-     (s_apu_program_capabilities & (SNESRECOMP_APU_IDLE_STABLE_DSP|
+     !sr_apu_program_control.program || sr_apu_program_control.poked ||
+     (sr_apu_program_control.capabilities & (SNESRECOMP_APU_IDLE_STABLE_DSP|
        SNESRECOMP_APU_CPU_INDEPENDENT)) !=
        (SNESRECOMP_APU_IDLE_STABLE_DSP|SNESRECOMP_APU_CPU_INDEPENDENT) ||
-     !s_apu_program->active(s_apu_program->context,apu))return false;
+     !sr_apu_program_control.program->active(sr_apu_program_control.program->context,apu))return false;
   s_apu_cpu_span.owner=apu;s_apu_cpu_span.first=apu->portClock;
   s_apu_cpu_span.limit=max_cycles;++s_apu_cpu_span_stats.started;return true;
 }
@@ -62,7 +65,7 @@ uint32_t snesrecomp_apu_cpu_span_defer_cycles(Apu *apu,uint32_t cycles) {
   if(!apu_program_span_defer(apu,cycles))return 0;
   ++s_apu_cpu_span_stats.relative_calls;return cycles;
 }
-static bool apu_program_span_target(Apu *apu,uint64_t target,uint32_t maximum) {
+bool sr_apu_program_span_target(Apu *apu,uint64_t target,uint32_t maximum) {
   if(s_apu_cpu_span.owner!=apu)return false;
   const uint64_t cycles=target>apu->portClock?target-apu->portClock:0;
   if(cycles>maximum) {apu_program_span_finish(true);return false;}
@@ -76,7 +79,6 @@ bool snesrecomp_apu_cpu_span_open(const Apu *apu) {
   return apu && s_apu_cpu_span.owner==apu;
 }
 #else
-static void apu_program_span_before_access(const Apu *apu) {(void)apu;}
 bool snesrecomp_apu_cpu_span_begin(Apu *apu,uint32_t max_cycles) {
   (void)apu;(void)max_cycles;return false;
 }
