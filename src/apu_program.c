@@ -164,12 +164,11 @@ void apu_cycle(Apu *apu) {
   sr_apu_program_span_before_access(apu);
   const SnesRecompApuProgram *program = sr_apu_program_control.program;
   const bool native = program && program->active(program->context, apu);
-  const uint32_t head = apu->portQHead;
   DrainApuPortQueue(apu);
 
   bool changed = false;
   if (native) {
-    changed = head != apu->portQHead || sr_apu_program_control.poked;
+    changed = sr_apu_program_control.poked;
     sr_apu_program_control.poked = false;
     if (program->cycle)
       program->cycle(program->context, apu);

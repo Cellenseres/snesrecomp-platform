@@ -3,8 +3,8 @@
 #include "audio_trace.h"
 
 #if defined(SNESRECOMP_PLATFORM_APU_CPU_SPANS)
+Apu *sr_apu_program_span_owner;
 static struct {
-  Apu *owner;
   uint64_t first;
   uint32_t limit;
 } s_apu_cpu_span;
@@ -12,11 +12,11 @@ static SnesRecompApuCpuSpanStats s_apu_cpu_span_stats;
 extern int snesrecomp_apu_span_trace_producer(void);
 
 static void apu_program_span_finish(bool forced) {
-  Apu *apu=s_apu_cpu_span.owner;
+  Apu *apu=sr_apu_program_span_owner;
   if(!apu)return;
   const uint64_t target=apu->portClock;
   apu->portClock=s_apu_cpu_span.first;
-  s_apu_cpu_span.owner=NULL;
+  sr_apu_program_span_owner=NULL;
   ++s_apu_cpu_span_stats.finished;
   if(forced)++s_apu_cpu_span_stats.forced_finishes;
   const int producer=snesrecomp_apu_span_trace_producer();
@@ -28,9 +28,8 @@ static void apu_program_span_finish(bool forced) {
   }
   audio_trace_set_producer(producer);
 }
-void sr_apu_program_span_before_access(const Apu *apu) {
-  (void)apu;
-  if(s_apu_cpu_span.owner)apu_program_span_finish(true);
+void sr_apu_program_finish_span_before_access(void) {
+  apu_program_span_finish(true);
 }
 bool snesrecomp_apu_cpu_span_begin(Apu *apu,uint32_t max_cycles) {
 #if defined(SNES_COSIM) || defined(SNESRECOMP_INTERP_PROFILE) || \
@@ -38,21 +37,21 @@ bool snesrecomp_apu_cpu_span_begin(Apu *apu,uint32_t max_cycles) {
     (defined(SNESRECOMP_REVERSE_DEBUG) && SNESRECOMP_REVERSE_DEBUG)
   (void)apu;(void)max_cycles;return false;
 #endif
-  if(s_apu_cpu_span.owner || !apu || !max_cycles || max_cycles>1024u ||
+  if(sr_apu_program_span_owner || !apu || !max_cycles || max_cycles>1024u ||
      apu->portClock>UINT64_MAX-max_cycles || apu->portQHead!=apu->portQTail ||
      !sr_apu_program_control.program || sr_apu_program_control.poked ||
      (sr_apu_program_control.capabilities & (SNESRECOMP_APU_IDLE_STABLE_DSP|
        SNESRECOMP_APU_CPU_INDEPENDENT)) !=
        (SNESRECOMP_APU_IDLE_STABLE_DSP|SNESRECOMP_APU_CPU_INDEPENDENT) ||
      !sr_apu_program_control.program->active(sr_apu_program_control.program->context,apu))return false;
-  s_apu_cpu_span.owner=apu;s_apu_cpu_span.first=apu->portClock;
+  sr_apu_program_span_owner=apu;s_apu_cpu_span.first=apu->portClock;
   s_apu_cpu_span.limit=max_cycles;++s_apu_cpu_span_stats.started;return true;
 }
 void snesrecomp_apu_cpu_span_end(Apu *apu) {
-  if(apu && s_apu_cpu_span.owner==apu)apu_program_span_finish(false);
+  if(apu && sr_apu_program_span_owner==apu)apu_program_span_finish(false);
 }
 static bool apu_program_span_defer(Apu *apu,uint64_t cycles) {
-  if(!apu || s_apu_cpu_span.owner!=apu)return false;
+  if(!apu || sr_apu_program_span_owner!=apu)return false;
   if(snesrecomp_apu_span_trace_producer()!=AUDIO_TRACE_PRODUCER_CPU) {
     apu_program_span_finish(true);return false;
   }
@@ -66,7 +65,7 @@ uint32_t snesrecomp_apu_cpu_span_defer_cycles(Apu *apu,uint32_t cycles) {
   ++s_apu_cpu_span_stats.relative_calls;return cycles;
 }
 bool sr_apu_program_span_target(Apu *apu,uint64_t target,uint32_t maximum) {
-  if(s_apu_cpu_span.owner!=apu)return false;
+  if(sr_apu_program_span_owner!=apu)return false;
   const uint64_t cycles=target>apu->portClock?target-apu->portClock:0;
   if(cycles>maximum) {apu_program_span_finish(true);return false;}
   if(!apu_program_span_defer(apu,cycles))return false;
@@ -76,7 +75,7 @@ void snesrecomp_apu_cpu_span_stats(SnesRecompApuCpuSpanStats *out) {
   if(out)*out=s_apu_cpu_span_stats;
 }
 bool snesrecomp_apu_cpu_span_open(const Apu *apu) {
-  return apu && s_apu_cpu_span.owner==apu;
+  return apu && sr_apu_program_span_owner==apu;
 }
 #else
 bool snesrecomp_apu_cpu_span_begin(Apu *apu,uint32_t max_cycles) {
