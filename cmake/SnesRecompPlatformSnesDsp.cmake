@@ -1,6 +1,7 @@
 include_guard(GLOBAL)
 
 include("${CMAKE_CURRENT_LIST_DIR}/SnesRecompPlatformApuProgram.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/SnesRecompSourceContract.cmake")
 
 function(_sr_snes_dsp_replace_source sources_var original replacement includes)
     set(_sources "${${sources_var}}")
@@ -65,18 +66,21 @@ function(snesrecomp_platform_overlay_snes_dsp sources_var snesrecomp_root)
     _sr_snes_dsp_read_checked("${_dsp}"
         "a8bb2d6ffcf661676eaa576e0477333689b0853270cdcc558babd00567c86874" _text)
     set(_prefix "")
-    set(_suffix "")
     foreach(_name IN ITEMS init free reset cycle read write saveload available
             getSamples trimSamples output_ring_save output_ring_restore
             output_ring_set_write output_ring_write)
         string(APPEND _prefix "#define dsp_${_name} sr_reference_dsp_${_name}\n")
-        string(APPEND _suffix "#undef dsp_${_name}\n")
     endforeach()
-    string(APPEND _suffix "#include \"${_platform}/src/snes_dsp_bridge.inc\"\n")
     set(_overlay "${_directory}/dsp.c")
-    file(WRITE "${_overlay}" "${_prefix}\n${_text}\n${_suffix}")
+    file(WRITE "${_overlay}" "${_prefix}\n${_text}")
     set(_includes "${snesrecomp_root}/runner/src/snes;${snesrecomp_root}/runner/src;${_platform}/include;${_platform}/src")
     _sr_snes_dsp_replace_source(_sources "${_dsp}" "${_overlay}" "${_includes}")
+    foreach(_unit IN ITEMS snes_dsp_bridge snes_dsp_bridge_state)
+        get_filename_component(_source "${_platform}/src/${_unit}.c" ABSOLUTE)
+        snesrecomp_platform_copy_source_contract("${_dsp}" "${_source}")
+        set_property(SOURCE "${_source}" APPEND PROPERTY INCLUDE_DIRECTORIES "${_includes}")
+        list(APPEND _sources "${_source}")
+    endforeach()
 
     # The HLE uploader is the only direct ARAM writer outside the native
     # driver/core APU in the pinned framework. Split 16-bit wrapping writes.
@@ -91,8 +95,7 @@ function(snesrecomp_platform_overlay_snes_dsp sources_var snesrecomp_root)
         "#include \"snesrecomp_platform/snes_dsp_bridge.h\"\n${_text}")
     _sr_snes_dsp_replace_source(_sources "${_rtl}" "${_rtl_overlay}" "${_includes}")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-        "${_dsp}" "${_rtl}" "${_platform}/src/snes_dsp_bridge.inc"
-        "${_platform}/src/snes_dsp_bridge_state.inc"
+        "${_dsp}" "${_rtl}"
         "${_platform}/include/snesrecomp_platform/snes_dsp_bridge.h")
     set(${sources_var} "${_sources}" PARENT_SCOPE)
 endfunction()

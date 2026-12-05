@@ -1,6 +1,11 @@
+#include "snes_dsp_bridge_internal.h"
+#include "snesrecomp_platform/snes_dsp_core.h"
+
+#include <string.h>
+
 /* Field-wise conversion; pointer fields, C padding and host output ring are
  * never part of the canonical S-DSP state. */
-static int sr_bridge_export_state(const Dsp *dsp, uint16_t *words) {
+int sr_dsp_bridge_export_state(const Dsp *dsp, uint16_t *words) {
     SrSnesDspCore core;
     memset(&core, 0, sizeof(core));
     for (unsigned i = 0; i < 128; ++i) core.ram[i] = dsp->ram[i];
@@ -59,7 +64,7 @@ static int sr_bridge_export_state(const Dsp *dsp, uint16_t *words) {
     return sr_snes_dsp_core_save(&core, words, SR_SNES_DSP_CORE_STATE_WORDS);
 }
 
-static int sr_bridge_import_state(Dsp *dsp, const uint16_t *words) {
+int sr_dsp_bridge_import_state(Dsp *dsp, const uint16_t *words) {
     SrSnesDspCore core;
     memset(&core, 0, sizeof(core));
     if (!sr_snes_dsp_core_load(&core, words, SR_SNES_DSP_CORE_STATE_WORDS))

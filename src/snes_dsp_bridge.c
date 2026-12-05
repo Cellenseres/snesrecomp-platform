@@ -1,10 +1,14 @@
-/* Appended to the hash-checked pinned dsp.c. The original implementation is
- * retained as sr_reference_dsp_*; the existing host PCM ring is unchanged.
- * Hold the core's existing RtlApuLock across every public operation. */
+#include "snes_dsp_bridge_internal.h"
 #include "snesrecomp_platform/snes_dsp_bridge.h"
 
-#include "snes_dsp_bridge_state.inc"
+#include "apu.h"
+#include "audio_trace.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Callers hold RtlApuLock across the bridge and its reference fallback. */
 static SrSnesDspBridgeBackend sr_bridge_backend;
 static SrSnesDspBridgeStats sr_bridge_metrics;
 static Apu *sr_bridge_apu;
@@ -125,7 +129,7 @@ static void sr_bridge_recover(Dsp *dsp) {
     if (!sr_bridge_backend.recover ||
         !sr_bridge_backend.recover(sr_bridge_backend.context, &sink, state) ||
         sr_bridge_metrics.pending_samples != 0 ||
-        !sr_bridge_import_state(dsp, state)) {
+        !sr_dsp_bridge_import_state(dsp, state)) {
         free(transaction);
         sr_bridge_fatal("backend recovery did not produce a proven checkpoint");
     }
@@ -181,7 +185,7 @@ int snesrecomp_dsp_bridge_attach(Apu *apu) {
     if (sr_bridge_dsp == apu->dsp) return 1;
     if (sr_bridge_dsp || !sr_bridge_backend.restore || apu->dsp->shadow)
         return 0;
-    if (!sr_bridge_export_state(apu->dsp, state)) return 0;
+    if (!sr_dsp_bridge_export_state(apu->dsp, state)) return 0;
     const uint32_t next = (apu->cycles + 31u) & ~31u;
     if (!sr_bridge_backend.restore(sr_bridge_backend.context, state,
                                     apu->ram, apu->cycles, next)) {
@@ -224,7 +228,7 @@ void snesrecomp_dsp_bridge_before_saveload(Dsp *dsp) {
     sr_bridge_flush(dsp);
     if (dsp != sr_bridge_dsp) return;
     if (!sr_bridge_backend.checkpoint(sr_bridge_backend.context, state) ||
-        !sr_bridge_import_state(dsp, state))
+        !sr_dsp_bridge_import_state(dsp, state))
         sr_bridge_recover(dsp);
 }
 
@@ -462,7 +466,7 @@ void dsp_saveload(Dsp *dsp, SaveLoadInfo *sli) {
         uint16_t state[SR_SNES_DSP_CORE_STATE_WORDS];
         sr_bridge_now = sr_bridge_apu->cycles;
         sr_bridge_next_sample = (sr_bridge_now + 31u) & ~31u;
-        if (!sr_bridge_export_state(dsp, state) ||
+        if (!sr_dsp_bridge_export_state(dsp, state) ||
             !sr_bridge_backend.restore(sr_bridge_backend.context, state,
                                         dsp->apu_ram, sr_bridge_now,
                                         sr_bridge_next_sample)) {
