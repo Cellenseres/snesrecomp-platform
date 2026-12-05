@@ -1,46 +1,10 @@
-#include "snesrecomp_platform/snes_ppu_trace.h"
+#include "snes_ppu_trace_internal.h"
 #include "snesrecomp_platform/snes_ppu_frame.h"
 #include "snesrecomp_platform/snes_ppu_elastic.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* Every field is written through these, so the on-disk layout is the same
- * whatever the compiler decides about padding, enum width or member order. */
-static void PutU8(uint8_t **p, uint8_t v) { *(*p)++ = v; }
-
-static void PutU16(uint8_t **p, uint16_t v) {
-    PutU8(p, (uint8_t)(v & 0xFFu));
-    PutU8(p, (uint8_t)(v >> 8));
-}
-
-static void PutU32(uint8_t **p, uint32_t v) {
-    PutU16(p, (uint16_t)(v & 0xFFFFu));
-    PutU16(p, (uint16_t)(v >> 16));
-}
-
-static void PutU64(uint8_t **p, uint64_t v) {
-    PutU32(p, (uint32_t)(v & 0xFFFFFFFFu));
-    PutU32(p, (uint32_t)(v >> 32));
-}
-
-static uint8_t GetU8(const uint8_t **p) { return *(*p)++; }
-
-static uint16_t GetU16(const uint8_t **p) {
-    const uint16_t lo = GetU8(p);
-    return (uint16_t)(lo | ((uint16_t)GetU8(p) << 8));
-}
-
-static uint32_t GetU32(const uint8_t **p) {
-    const uint32_t lo = GetU16(p);
-    return lo | ((uint32_t)GetU16(p) << 16);
-}
-
-static uint64_t GetU64(const uint8_t **p) {
-    const uint64_t lo = GetU32(p);
-    return lo | ((uint64_t)GetU32(p) << 32);
-}
 
 uint64_t snesrecomp_ppu_trace_hash(const void *data, size_t bytes) {
     const uint8_t *p = (const uint8_t *)data;
@@ -51,43 +15,6 @@ uint64_t snesrecomp_ppu_trace_hash(const void *data, size_t bytes) {
     }
     return h;
 }
-
-/* Bytes one band occupies on disk. Kept as a constant the reader checks
- * against the file's own count, so a version that grows a band is rejected
- * rather than misread. */
-enum {
-    TRACE_BG_BYTES = 2 + 2 + 2 + 2 + 1 + 1 + 1 + 1 + 1 + 1 + 1,   /* 15 */
-    TRACE_BAND_BYTES = 2 + 2 + 1 + 1 + (TRACE_BG_BYTES * SNES_PPU_BG_COUNT) +
-                       1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 1 + 4 +
-                       1 + 1 + 1 + 1 + SNES_PPU_REG_BLOCK_BYTES,
-    TRACE_HEADER_V2_BYTES = SNES_PPU_TRACE_MAGIC_BYTES + 4 + 4 + 8 +
-                            4 + 4 + 4 +
-                            2 + 2 + 2 + 2 +
-                            4 + 4 + 4 +
-                            8 + 8 + 8 +
-                            8 + 4,
-    TRACE_HEADER_V3_BYTES = TRACE_HEADER_V2_BYTES + 2,
-    /* v4 adds the two OAM payload sizes, the OAM hash and the ten host OBJ
-     * policy bytes. Sizes are stored rather than assumed so a reader rejects a
-     * file whose OAM section is not exactly the tables it claims. */
-    TRACE_HEADER_V4_BYTES = TRACE_HEADER_V3_BYTES + 4 + 4 + 8 + 10,
-    TRACE_HEADER_BYTES = TRACE_HEADER_V4_BYTES + 4 + 4 + 4 + 16 + 8 + 4,
-    TRACE_JOB_HEADER_BYTES = TRACE_HEADER_BYTES + 32,
-    TRACE_ELASTIC_BAND_BYTES = TRACE_BAND_BYTES + SNES_PPU_BG_COUNT *
-        (1 + SNES_PPU_ELASTIC_SEGMENTS * 8),
-    TRACE_LEGACY_MAX_BYTES = TRACE_JOB_HEADER_BYTES + SNES_PPU_MAX_BANDS * TRACE_ELASTIC_BAND_BYTES +
-        SNES_PPU_TRACE_VRAM_BYTES + SNES_PPU_TRACE_CGRAM_BYTES + SNES_PPU_TRACE_OAM_BYTES +
-        SNES_PPU_TRACE_HIGH_OAM_BYTES + SNES_PPU_MAX_BANDS * SNES_PPU_TRACE_CGRAM_BYTES +
-        SNES_PPU_BG_COUNT * SNESRECOMP_PPU_RESOLVED_MAP_BYTES +
-        SNESRECOMP_PPU_MAX_WIDTH * SNES_PPU_MAX_BANDS * 2 + SNES_PPU_MAX_BANDS * 6 * 10 +
-        SNESRECOMP_PPU_JOB_MAX_PIXELS * 4 + SNESRECOMP_PPU_JOB_MAX_IMAGES * 8 +
-        SNESRECOMP_PPU_JOB_MAX_OVERLAYS * 20 + SNESRECOMP_PPU_JOB_MAX_SOURCES * 20,
-    TRACE_PRIMITIVE_HEADER_BYTES = 88,
-    TRACE_PRIMITIVE_MAX_BYTES = TRACE_PRIMITIVE_HEADER_BYTES + 2 * TRACE_LEGACY_MAX_BYTES +
-        SNESRECOMP_PPU_JOB_MAX_PRIMITIVES * 24 + SNESRECOMP_PPU_JOB_MAX_MATERIALS * 8 +
-        SNESRECOMP_PPU_JOB_MAX_IMAGES * 8 + SNESRECOMP_PPU_JOB_MAX_PIXELS * 4 +
-        2 * (SNESRECOMP_OBJ_MAX_SLIVERS * 12 + SNES_PPU_MAX_BANDS),
-};
 
 static bool TraceIsJob(uint32_t version) {
     return version==SNES_PPU_TRACE_JOB_VERSION || version==SNES_PPU_TRACE_ELASTIC_JOB_VERSION ||
@@ -238,7 +165,7 @@ static uint32_t CaptureFlags(const SnesPpuFrameCapture *cap) {
     return flags;
 }
 
-static bool EncodeTrace(uint8_t **encoded,size_t *encoded_bytes,
+bool snesrecomp_ppu_trace_encode_capture(uint8_t **encoded,size_t *encoded_bytes,
                                 const SnesPpuFrameCapture *capture,
                                 uint32_t frame_id,
                                 uint32_t accepted,
@@ -446,7 +373,7 @@ static bool EncodeTrace(uint8_t **encoded,size_t *encoded_bytes,
     return true;
 }
 
-static bool WriteBuffer(const char *path,uint8_t *buf,size_t total) {
+bool snesrecomp_ppu_trace_write_buffer(const char *path,uint8_t *buf,size_t total) {
     FILE *f=path?fopen(path,"wb"):NULL;
     bool ok=f && fwrite(buf,1,total,f)==total;
     if(f && fclose(f)!=0) ok=false;
@@ -456,27 +383,23 @@ static bool WriteBuffer(const char *path,uint8_t *buf,size_t total) {
 static bool WriteTrace(const char *path,const SnesPpuFrameCapture *capture,
     uint32_t frame_id,uint32_t accepted,uint32_t reject_reason,const SnesRecompPpuJobView *job) {
     uint8_t *buf=NULL;size_t bytes=0;
-    return path && EncodeTrace(&buf,&bytes,capture,frame_id,accepted,reject_reason,job) &&
-        WriteBuffer(path,buf,bytes);
+    return path && snesrecomp_ppu_trace_encode_capture(&buf,&bytes,capture,frame_id,accepted,reject_reason,job) &&
+        snesrecomp_ppu_trace_write_buffer(path,buf,bytes);
 }
 
 bool snesrecomp_ppu_trace_write(const char *path,const SnesPpuFrameCapture *capture,
     uint32_t frame_id,uint32_t accepted,uint32_t reject_reason) {
     return WriteTrace(path,capture,frame_id,accepted,reject_reason,NULL);
 }
-static bool WritePrimitiveTrace(const char *path,const SnesRecompPpuJobView *view,
-    uint32_t frame_id,uint32_t accepted,uint32_t reject_reason);
-static bool WriteIndexedTrace(const char *path,const SnesRecompPpuJobView *view,
-    uint32_t frame_id,uint32_t accepted,uint32_t reject_reason);
 bool snesrecomp_ppu_trace_write_job(const char *path,const SnesRecompPpuJob *job,
     uint32_t frame_id,uint32_t accepted,uint32_t reject_reason) {
     const SnesRecompPpuJobView *v=snesrecomp_ppu_job_view(job);
-    if(v && v->indexed_layout) return WriteIndexedTrace(path,v,frame_id,accepted,reject_reason);
-    return v && (v->primitive_count?WritePrimitiveTrace(path,v,frame_id,accepted,reject_reason):
+    if(v && v->indexed_layout) return snesrecomp_ppu_trace_write_indexed(path,v,frame_id,accepted,reject_reason);
+    return v && (v->primitive_count?snesrecomp_ppu_trace_write_primitives(path,v,frame_id,accepted,reject_reason):
         WriteTrace(path,snesrecomp_ppu_frame_capture(v->frame),frame_id,accepted,reject_reason,v));
 }
 
-static bool Fail(SnesPpuTrace *out, char *error, size_t error_bytes,
+bool snesrecomp_ppu_trace_fail(SnesPpuTrace *out, char *error, size_t error_bytes,
                  const char *why) {
     if (out)
         memset(out, 0, sizeof *out);
@@ -542,7 +465,7 @@ static bool DecodeJob(const SnesPpuFrameCapture *capture,const uint8_t *payload,
     return ok;
 }
 
-static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
+bool snesrecomp_ppu_trace_decode_capture(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
     SnesRecompPpuJob **job,char *error, size_t error_bytes) {
     const uint8_t *p;
     uint32_t version, header_bytes, band_count, band_bytes;
@@ -557,12 +480,12 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
     if(job) *job=NULL;
     memset(out,0,sizeof *out);
     if(file_bytes<TRACE_HEADER_V2_BYTES || file_bytes>TRACE_LEGACY_MAX_BYTES) {
-        free(buf);return Fail(out,error,error_bytes,"implausible size");
+        free(buf);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"implausible size");
     }
 
     if (memcmp(buf, SNES_PPU_TRACE_MAGIC, SNES_PPU_TRACE_MAGIC_BYTES) != 0) {
         free(buf);
-        return Fail(out, error, error_bytes, "bad magic");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "bad magic");
     }
     p = buf + SNES_PPU_TRACE_MAGIC_BYTES;
     version = GetU32(&p);
@@ -571,14 +494,14 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
         version != SNES_PPU_TRACE_VERSION_V3 &&
         version != SNES_PPU_TRACE_VERSION_V2) {
         free(buf);
-        return Fail(out, error, error_bytes, "unsupported version");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "unsupported version");
     }
     if(TraceIsJob(version) && !job) {
-        free(buf);return Fail(out,error,error_bytes,"post-composition trace requires job reader");
+        free(buf);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"post-composition trace requires job reader");
     }
     if (file_bytes < TraceHeaderBytes(version)) {
         free(buf);
-        return Fail(out, error, error_bytes, "truncated header");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "truncated header");
     }
     header_bytes = GetU32(&p);
     total_bytes = GetU64(&p);
@@ -638,7 +561,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
             out->capture.visible_height > SNES_PPU_MAX_BANDS ||
             (obj_count && obj_count != (unsigned)out->capture.canvas_width * out->capture.visible_height)) {
             free(buf);
-            return Fail(out, error, error_bytes, "invalid raster extension");
+            return snesrecomp_ppu_trace_fail(out, error, error_bytes, "invalid raster extension");
         }
         extra_bytes = (size_t)palette_lines * SNES_PPU_TRACE_CGRAM_BYTES;
         if(TraceHasWindows(version)) extra_bytes+=(size_t)band_count*6u*10u;
@@ -655,14 +578,14 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
             image_count>SNESRECOMP_PPU_JOB_MAX_IMAGES || overlay_count>SNESRECOMP_PPU_JOB_MAX_OVERLAYS ||
             job_bytes>SNESRECOMP_PPU_JOB_MAX_PIXELS*4u+SNESRECOMP_PPU_JOB_MAX_IMAGES*8u+
                 SNESRECOMP_PPU_JOB_MAX_OVERLAYS*20u+SNESRECOMP_PPU_JOB_MAX_SOURCES*20u) {
-            free(buf);return Fail(out,error,error_bytes,"invalid post-composition extension");
+            free(buf);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"invalid post-composition extension");
         }
     } else sequence=out->frame_id;
 
     if (header_bytes != TraceHeaderBytes(version) ||
         band_bytes != (unsigned)(TraceHasElastic(version)?TRACE_ELASTIC_BAND_BYTES:TRACE_BAND_BYTES)) {
         free(buf);
-        return Fail(out, error, error_bytes, "header layout mismatch");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "header layout mismatch");
     }
     /* Either both tables, or neither. A partial OAM section would describe
      * sprites the reader cannot evaluate. */
@@ -670,11 +593,11 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
         (oam_bytes != SNES_PPU_TRACE_OAM_BYTES ||
          high_oam_bytes != SNES_PPU_TRACE_HIGH_OAM_BYTES)) {
         free(buf);
-        return Fail(out, error, error_bytes, "oam section mismatch");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "oam section mismatch");
     }
     if (!band_count || band_count > SNES_PPU_MAX_BANDS) {
         free(buf);
-        return Fail(out, error, error_bytes, "band count out of range");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "band count out of range");
     }
     expected = header_bytes + (size_t)band_count * band_bytes +
                SNES_PPU_TRACE_VRAM_BYTES + SNES_PPU_TRACE_CGRAM_BYTES +
@@ -682,7 +605,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
     if (total_bytes != (uint64_t)expected ||
         (size_t)file_bytes != expected) {
         free(buf);
-        return Fail(out, error, error_bytes, "truncated or inconsistent");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "truncated or inconsistent");
     }
 
     out->bands = (SnesPpuRasterBand *)calloc(band_count, sizeof *out->bands);
@@ -691,7 +614,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
     if (!out->bands || !out->vram || !out->cgram) {
         snesrecomp_ppu_trace_free(out);
         free(buf);
-        return Fail(out, error, error_bytes, "out of memory");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "out of memory");
     }
     if (oam_bytes) {
         out->oam = (uint16_t *)malloc(SNES_PPU_TRACE_OAM_BYTES);
@@ -699,7 +622,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
         if (!out->oam || !out->high_oam) {
             snesrecomp_ppu_trace_free(out);
             free(buf);
-            return Fail(out, error, error_bytes, "out of memory");
+            return snesrecomp_ppu_trace_fail(out, error, error_bytes, "out of memory");
         }
     }
 
@@ -709,7 +632,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
     for(unsigned bi=0;bi<band_count;++bi) for(unsigned layer=0;layer<SNES_PPU_BG_COUNT;++layer)
         if(!snesrecomp_ppu_elastic_valid(&out->bands[bi].bg[layer])) {
             snesrecomp_ppu_trace_free(out);
-            free(buf);return Fail(out,error,error_bytes,"invalid elastic mapping");
+            free(buf);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"invalid elastic mapping");
         }
     memcpy(out->vram, p, SNES_PPU_TRACE_VRAM_BYTES);
     p += SNES_PPU_TRACE_VRAM_BYTES;
@@ -723,7 +646,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
                 (size_t)oam_bytes + high_oam_bytes) != out->oam_hash) {
             snesrecomp_ppu_trace_free(out);
             free(buf);
-            return Fail(out, error, error_bytes, "payload hash mismatch");
+            return snesrecomp_ppu_trace_fail(out, error, error_bytes, "payload hash mismatch");
         }
     }
 
@@ -732,7 +655,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
         if (snesrecomp_ppu_trace_hash(p, extra_bytes) != extra_hash) {
             snesrecomp_ppu_trace_free(out);
             free(buf);
-            return Fail(out, error, error_bytes, "raster payload hash mismatch");
+            return snesrecomp_ppu_trace_fail(out, error, error_bytes, "raster payload hash mismatch");
         }
         if (palette_lines) {
             out->cgram_lines = malloc((size_t)palette_lines * SNES_PPU_TRACE_CGRAM_BYTES);
@@ -767,7 +690,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
                 w->selector=GetU8(&p);w->logic=GetU8(&p);
                 if((w->selector>15u && w->selector!=255u) || w->logic>3u) {
                     snesrecomp_ppu_trace_free(out);free(buf);
-                    return Fail(out,error,error_bytes,"invalid resolved window");
+                    return snesrecomp_ppu_trace_fail(out,error,error_bytes,"invalid resolved window");
                 }
             }
             out->capture.resolved_windows=out->resolved_windows;
@@ -785,7 +708,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
             out->cgram_hash) {
         snesrecomp_ppu_trace_free(out);
         free(buf);
-        return Fail(out, error, error_bytes, "payload hash mismatch");
+        return snesrecomp_ppu_trace_fail(out, error, error_bytes, "payload hash mismatch");
     }
 
     out->format_version = version;
@@ -809,7 +732,7 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
                 version==SNES_PPU_TRACE_BRIGHTNESS_JOB_VERSION ||
                 version==SNES_PPU_TRACE_ELASTIC_BRIGHTNESS_JOB_VERSION || TraceHasSources(version),job)) {
             snesrecomp_ppu_trace_free(out);free(buf);
-            return Fail(out,error,error_bytes,"invalid or incomplete post-composition job");
+            return snesrecomp_ppu_trace_fail(out,error,error_bytes,"invalid or incomplete post-composition job");
         }
     }
     free(buf);
@@ -817,38 +740,35 @@ static bool DecodeTrace(uint8_t *buf,size_t file_bytes,SnesPpuTrace *out,
 extra_oom:
     snesrecomp_ppu_trace_free(out);
     free(buf);
-    return Fail(out, error, error_bytes, "out of memory");
+    return snesrecomp_ppu_trace_fail(out, error, error_bytes, "out of memory");
 }
-
-#include "snes_ppu_primitive_trace.inc"
-#include "snes_ppu_indexed_trace.inc"
 
 static bool ReadTrace(const char *path,SnesPpuTrace *out,SnesRecompPpuJob **job,
     char *error,size_t error_bytes) {
     if(job) *job=NULL;
-    if(!path || !out) return Fail(out,error,error_bytes,"bad arguments");
+    if(!path || !out) return snesrecomp_ppu_trace_fail(out,error,error_bytes,"bad arguments");
     memset(out,0,sizeof *out);
     FILE *f=fopen(path,"rb");
-    if(!f) return Fail(out,error,error_bytes,"cannot open");
-    if(fseek(f,0,SEEK_END)!=0) {fclose(f);return Fail(out,error,error_bytes,"cannot seek");}
+    if(!f) return snesrecomp_ppu_trace_fail(out,error,error_bytes,"cannot open");
+    if(fseek(f,0,SEEK_END)!=0) {fclose(f);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"cannot seek");}
     const long bytes=ftell(f);rewind(f);
     if(bytes<TRACE_HEADER_V2_BYTES || bytes>TRACE_PRIMITIVE_MAX_BYTES) {
-        fclose(f);return Fail(out,error,error_bytes,"implausible size");
+        fclose(f);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"implausible size");
     }
     uint8_t *buf=malloc((size_t)bytes);
-    if(!buf) {fclose(f);return Fail(out,error,error_bytes,"out of memory");}
+    if(!buf) {fclose(f);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"out of memory");}
     const bool read_ok=fread(buf,1,(size_t)bytes,f)==(size_t)bytes;
     fclose(f);
-    if(!read_ok) {free(buf);return Fail(out,error,error_bytes,"short read");}
+    if(!read_ok) {free(buf);return snesrecomp_ppu_trace_fail(out,error,error_bytes,"short read");}
     const uint8_t *version=buf+SNES_PPU_TRACE_MAGIC_BYTES;
     if(!memcmp(buf,SNES_PPU_TRACE_MAGIC,SNES_PPU_TRACE_MAGIC_BYTES) &&
        GetU32(&version)==SNES_PPU_TRACE_INDEXED_JOB_VERSION)
-        return DecodeIndexedTrace(buf,(size_t)bytes,out,job,error,error_bytes);
+        return snesrecomp_ppu_trace_decode_indexed(buf,(size_t)bytes,out,job,error,error_bytes);
     version=buf+SNES_PPU_TRACE_MAGIC_BYTES;
     if(!memcmp(buf,SNES_PPU_TRACE_MAGIC,SNES_PPU_TRACE_MAGIC_BYTES) &&
        GetU32(&version)==SNES_PPU_TRACE_PRIMITIVE_JOB_VERSION)
-        return DecodePrimitiveTrace(buf,(size_t)bytes,out,job,error,error_bytes);
-    return DecodeTrace(buf,(size_t)bytes,out,job,error,error_bytes);
+        return snesrecomp_ppu_trace_decode_primitives(buf,(size_t)bytes,out,job,error,error_bytes);
+    return snesrecomp_ppu_trace_decode_capture(buf,(size_t)bytes,out,job,error,error_bytes);
 }
 
 bool snesrecomp_ppu_trace_read(const char *path,SnesPpuTrace *out,char *error,size_t error_bytes) {
@@ -856,7 +776,7 @@ bool snesrecomp_ppu_trace_read(const char *path,SnesPpuTrace *out,char *error,si
 }
 bool snesrecomp_ppu_trace_read_job(const char *path,SnesPpuTrace *out,SnesRecompPpuJob **job,
     char *error,size_t error_bytes) {
-    if(!job) return Fail(out,error,error_bytes,"missing job output");
+    if(!job) return snesrecomp_ppu_trace_fail(out,error,error_bytes,"missing job output");
     return ReadTrace(path,out,job,error,error_bytes);
 }
 
