@@ -317,6 +317,36 @@ function(snesrecomp_platform_target_launcher_overlays target recomp_ui_root)
     string(REPLACE "${_interp_fps_old}" "${_interp_fps_new}"
         _imgui_patched "${_imgui_patched}")
 
+    # MSVC decays the arrays in this conditional and rejects the reference.
+    set(_field_reference_old [=[
+            auto& field=save ? next.save_path : next.image_path;
+            if(std::strlen(selected)>=sizeof(field)) {
+]=])
+    set(_field_reference_new [=[
+            char* const field=save ? next.save_path : next.image_path;
+            const size_t field_size=save ? sizeof(next.save_path) : sizeof(next.image_path);
+            if(std::strlen(selected)>=field_size) {
+]=])
+    set(_field_copy_old [=[
+            std::snprintf(field,sizeof(field),"%s",selected);
+            launcher_model_set_peripheral(m,slot,&next);
+]=])
+    set(_field_copy_new [=[
+            std::snprintf(field,field_size,"%s",selected);
+            launcher_model_set_peripheral(m,slot,&next);
+]=])
+    foreach(_field_part reference copy)
+        string(FIND "${_imgui_patched}" "${_field_${_field_part}_old}"
+            _field_pos)
+        if(_field_pos EQUAL -1)
+            message(FATAL_ERROR
+                "The pinned recomp-ui cartridge picker context changed.")
+        endif()
+        string(REPLACE "${_field_${_field_part}_old}"
+            "${_field_${_field_part}_new}"
+            _imgui_patched "${_imgui_patched}")
+    endforeach()
+
     file(MAKE_DIRECTORY "${_generated_root}/common/backends/imgui")
     file(WRITE "${_imgui_overlay}" "${_imgui_patched}")
     set_source_files_properties("${_imgui_overlay}" PROPERTIES
