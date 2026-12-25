@@ -227,37 +227,27 @@ function(snesrecomp_platform_target_launcher_overlays target recomp_ui_root)
     # four clicks. The UI already has settings_combo_row for exactly this.
     set(_legacy_filter_old [=[
         if (m->has_sharp_filter) {
-            row_label_right("Scaling filter", th, px(180));
+            const float fw = settings_cycle_w(m, "Scaling filter", th,
+                launcher_model_cycle_scaling_filter, launcher_model_scaling_filter_label);
+            row_label_right("Scaling filter", th, fw);
             if (ImGui::Button(ui_text(launcher_model_scaling_filter_label(m)),
-                              ImVec2(px(180), px(30))))
+                              ImVec2(fw, px(30))))
                 launcher_model_cycle_scaling_filter(m);
-        } else {
+        } else if (!m->linear_filter_hidden && (!m->profile || !m->profile->video.hide_legacy_filter)) {
 ]=])
     set(_legacy_filter_new [=[
         if (m->has_sharp_filter) {
             static const SettingsChoice kScalingFilterChoices[] = {
                 {0, "Nearest"}, {1, "Linear"}, {2, "Sharp fractional"}
             };
-            const int cur = m->s.sharp_filter ? 2
-                          : (m->s.linear_filter ? 1 : 0);
-            /* This panel gives the control 180px; the shared helper is
-               fixed at SETTINGS_CTRL_W and clips "Sharp fractional". */
-            int picked = cur;
-            row_label_right("Scaling filter", th, px(180));
-            ImGui::SetNextItemWidth(px(180));
-            if (ImGui::BeginCombo("##scaling_filter",
-                    ui_text(kScalingFilterChoices[cur].label))) {
-                for (int i = 0; i < 3; ++i)
-                    if (ImGui::Selectable(ui_text(kScalingFilterChoices[i].label),
-                                          i == cur))
-                        picked = i;
-                ImGui::EndCombo();
-            }
+            const int cur = m->s.sharp_filter ? 2 : (m->s.linear_filter ? 1 : 0);
+            const int picked = settings_combo_row("Scaling filter", th,
+                "##scaling_filter", kScalingFilterChoices, 3, cur);
             if (picked != cur) {
                 m->s.sharp_filter = picked == 2 ? 1 : 0;
                 m->s.linear_filter = picked == 1 ? 1 : 0;
             }
-        } else {
+        } else if (!m->linear_filter_hidden && (!m->profile || !m->profile->video.hide_legacy_filter)) {
 ]=])
     string(FIND "${_imgui_patched}" "${_legacy_filter_old}" _legacy_filter_pos)
     if(_legacy_filter_pos EQUAL -1)
@@ -269,9 +259,11 @@ function(snesrecomp_platform_target_launcher_overlays target recomp_ui_root)
 
     set(_deep_filter_old [=[
     if (m->has_sharp_filter) {
-        row_label_right("Scaling filter", th, px(SETTINGS_CTRL_W));
+        const float fw = settings_cycle_w(m, "Scaling filter", th,
+            launcher_model_cycle_scaling_filter, launcher_model_scaling_filter_label);
+        row_label_right("Scaling filter", th, fw);
         if (ImGui::Button(ui_text(launcher_model_scaling_filter_label(m)),
-                          ImVec2(px(SETTINGS_CTRL_W), px(30))))
+                          ImVec2(fw, px(30))))
             launcher_model_cycle_scaling_filter(m);
     } else if (m->has_texture_filter) {
 ]=])
@@ -299,8 +291,10 @@ function(snesrecomp_platform_target_launcher_overlays target recomp_ui_root)
 
     set(_interp_fps_old [=[
         if (m->s.frame_interp) {
-            row_label_right("Presentation target", th, px(SETTINGS_CTRL_W));
-            if (ImGui::Button(ui_text(launcher_model_interp_fps_label(m)), ImVec2(px(SETTINGS_CTRL_W), px(30))))
+            const float pw = settings_cycle_w(m, "Presentation target", th,
+                launcher_model_cycle_interp_fps, launcher_model_interp_fps_label);
+            row_label_right("Presentation target", th, pw);
+            if (ImGui::Button(ui_text(launcher_model_interp_fps_label(m)), ImVec2(pw, px(30))))
                 launcher_model_cycle_interp_fps(m);
         }
 ]=])
